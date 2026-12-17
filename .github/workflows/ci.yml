@@ -7,6 +7,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      compare:
+        description: Run the focused api-tests comparison
+        type: boolean
+        default: false
       api_coverage:
         description: Collect API coverage and enforce the controller coverage baseline
         required: false
@@ -93,7 +97,7 @@ jobs:
 
   backend:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
+    if: ${{ !(inputs.compare && !inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
     runs-on: ubuntu-26.04
     # PostgreSQL-backed tests ([RequiresPostgres]) each get a copy of a database migrated once per run.
     services:
@@ -144,7 +148,7 @@ jobs:
 
   windows-file-read-races:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
+    if: ${{ !(inputs.compare && !inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -174,6 +178,11 @@ jobs:
           }
 
   api-tests:
+    name: api-tests (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(inputs.compare && !inputs.api_coverage && '["full","a","b"]' || '["full"]') }}
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
     runs-on: ubuntu-26.04
@@ -202,6 +211,11 @@ jobs:
       COVE_API_TEST_PG_PASSWORD: postgres
       COVE_API_TEST_PG_ADMIN_DB: postgres
     steps:
+      - name: Runner resources
+        run: |
+          nproc
+          free -h
+
       - uses: actions/checkout@v7
 
       # Backup and restore shell out to pg_dump/psql, and a plain dump from a newer client sets
@@ -244,9 +258,16 @@ jobs:
         # The suite is CPU-bound there: three servers measured fastest, and four were slower than two.
         env:
           COVE_API_TEST_WORKERS: 3
-        run: >-
-          dotnet test src/Cove.ApiTests/Cove.ApiTests.csproj
-          -c Release --no-restore --verbosity normal --output detailed
+        shell: bash
+        run: |
+          args=()
+          case "${{ matrix.suite }}" in
+            full) ;;
+            a) args=(--filter 'FullyQualifiedName~Cove.ApiTests.Tests.Entities.|FullyQualifiedName~Cove.ApiTests.Tests.Interactions.') ;;
+            b) args=(--filter 'FullyQualifiedName!~Cove.ApiTests.Tests.Entities.&FullyQualifiedName!~Cove.ApiTests.Tests.Interactions.') ;;
+            *) exit 1 ;;
+          esac
+          dotnet test src/Cove.ApiTests/Cove.ApiTests.csproj -c Release --no-restore --verbosity normal --output detailed "${args[@]}"
 
       - name: Test (Fluent API with coverage)
         if: ${{ inputs.api_coverage }}
@@ -272,7 +293,7 @@ jobs:
 
   performance:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
+    if: ${{ !(inputs.compare && !inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
     runs-on: ubuntu-26.04
     services:
       postgres:
@@ -309,7 +330,7 @@ jobs:
 
   frontend:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.frontend == 'true') }}
+    if: ${{ !(inputs.compare && !inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.frontend == 'true') }}
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -342,7 +363,7 @@ jobs:
 
   cli:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.cli == 'true') }}
+    if: ${{ !(inputs.compare && !inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.cli == 'true') }}
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
