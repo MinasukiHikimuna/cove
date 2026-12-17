@@ -7,6 +7,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      compare:
+        description: Compare unload behavior in backend tests
+        type: boolean
+        default: false
       api_coverage:
         description: Collect API coverage and enforce the controller coverage baseline
         required: false
@@ -92,6 +96,11 @@ jobs:
           echo "cli=$cli" >> "$GITHUB_OUTPUT"
 
   backend:
+    name: backend (${{ matrix.variant }})
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(inputs.compare && !inputs.api_coverage && '["control","guard"]' || '["guard"]') }}
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
     runs-on: ubuntu-26.04
@@ -122,6 +131,20 @@ jobs:
       COVE_API_TEST_PG_ADMIN_DB: postgres
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+
+      - name: Runner resources
+        run: |
+          nproc
+          free -h
+
+      - name: Restore upstream unload behavior
+        if: matrix.variant == 'control'
+        run: |
+          test "$(git rev-parse HEAD~2)" = e876f52ac934f7deed32c8b1b0bf63d962c14c47
+          git restore --source=HEAD~2 -- src/Cove.Plugins/ExtensionManager.cs
+          git diff --exit-code HEAD~2 -- src
 
       - uses: actions/setup-dotnet@v6
         with:
@@ -144,7 +167,7 @@ jobs:
 
   windows-file-read-races:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
+    if: ${{ !(inputs.compare && !inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -175,7 +198,7 @@ jobs:
 
   api-tests:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
+    if: ${{ !(inputs.compare && !inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
     runs-on: ubuntu-26.04
     services:
       postgres:
@@ -272,7 +295,7 @@ jobs:
 
   performance:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
+    if: ${{ !(inputs.compare && !inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
     runs-on: ubuntu-26.04
     services:
       postgres:
@@ -309,7 +332,7 @@ jobs:
 
   frontend:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.frontend == 'true') }}
+    if: ${{ !(inputs.compare && !inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.frontend == 'true') }}
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -342,7 +365,7 @@ jobs:
 
   cli:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.cli == 'true') }}
+    if: ${{ !(inputs.compare && !inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.cli == 'true') }}
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
