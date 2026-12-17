@@ -7,6 +7,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      drops:
+        description: Drop worker counts as a JSON array
+        default: '[8,4,2]'
+        type: string
       api_coverage:
         description: Collect API coverage and enforce the controller coverage baseline
         required: false
@@ -92,6 +96,11 @@ jobs:
           echo "cli=$cli" >> "$GITHUB_OUTPUT"
 
   backend:
+    name: backend (drops=${{ matrix.drops }})
+    strategy:
+      fail-fast: false
+      matrix:
+        drops: ${{ fromJSON(!inputs.api_coverage && inputs.drops || '[8]') }}
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
     runs-on: ubuntu-26.04
@@ -127,6 +136,29 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: Configure drop workers and sample PostgreSQL
+        env:
+          DROPS: ${{ matrix.drops }}
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          nproc
+          free -h
+          case "$DROPS" in 2|4|8) ;; *) exit 1 ;; esac
+          file=src/Cove.Tests/Postgres/DeferredDatabaseDrops.cs
+          grep -q 'const int ConcurrentDrops = 8;' "$file"
+          sed -i "s/const int ConcurrentDrops = 8;/const int ConcurrentDrops = $DROPS;/" "$file"
+          (
+            while sleep 5; do
+              start=$(date +%s%3N)
+              result=$(timeout 20 docker exec "$PG_CONTAINER" psql -U postgres -Atc "
+                SELECT (SELECT count(*) FROM pg_database WHERE datname LIKE 'cove_tests_%'),
+                       count(*) FILTER (WHERE query LIKE 'DROP DATABASE%'), count(*)
+                FROM pg_stat_activity") || result=error
+              echo "probe $(( $(date +%s%3N) - start )) $result"
+            done
+          ) > "$RUNNER_TEMP/pg-samples" 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/pg-pid"
+
       - name: Restore
         run: dotnet restore src/Cove.slnx
 
@@ -142,9 +174,15 @@ jobs:
       - name: Test (Integration smoke)
         run: dotnet test src/Cove.Tests/Cove.Tests.csproj -c Release --no-build --verbosity normal --output detailed --filter "FullyQualifiedName~Cove.Tests.Integration"
 
+      - name: Report connection latency, live test databases, drops and sessions
+        if: always()
+        run: |
+          kill "$(cat "$RUNNER_TEMP/pg-pid")" || true
+          cat "$RUNNER_TEMP/pg-samples"
+
   windows-file-read-races:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
+    if: ${{ (!inputs.drops || inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -175,7 +213,7 @@ jobs:
 
   api-tests:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
+    if: ${{ (!inputs.drops || inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
     runs-on: ubuntu-26.04
     services:
       postgres:
@@ -272,7 +310,7 @@ jobs:
 
   performance:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
+    if: ${{ (!inputs.drops || inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
     runs-on: ubuntu-26.04
     services:
       postgres:
@@ -309,7 +347,7 @@ jobs:
 
   frontend:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.frontend == 'true') }}
+    if: ${{ (!inputs.drops || inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.frontend == 'true') }}
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -342,7 +380,7 @@ jobs:
 
   cli:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.cli == 'true') }}
+    if: ${{ (!inputs.drops || inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.cli == 'true') }}
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
