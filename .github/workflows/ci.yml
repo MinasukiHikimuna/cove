@@ -7,6 +7,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      compare:
+        description: Run the focused backend comparison
+        type: boolean
+        default: false
       api_coverage:
         description: Collect API coverage and enforce the controller coverage baseline
         required: false
@@ -92,6 +96,11 @@ jobs:
           echo "cli=$cli" >> "$GITHUB_OUTPUT"
 
   backend:
+    name: backend (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(inputs.compare && !inputs.api_coverage && '["full","unit","integration"]' || '["full"]') }}
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
     runs-on: ubuntu-26.04
@@ -121,6 +130,11 @@ jobs:
       COVE_API_TEST_PG_PASSWORD: postgres
       COVE_API_TEST_PG_ADMIN_DB: postgres
     steps:
+      - name: Runner resources
+        run: |
+          nproc
+          free -h
+
       - uses: actions/checkout@v7
 
       - uses: actions/setup-dotnet@v6
@@ -137,14 +151,16 @@ jobs:
         run: dotnet build src/Cove.InstanceManager/Cove.InstanceManager.csproj -c Release
 
       - name: Test (Non-Integration)
+        if: matrix.suite != 'integration'
         run: dotnet test src/Cove.Tests/Cove.Tests.csproj -c Release --no-build --verbosity normal --output detailed --filter "FullyQualifiedName!~Cove.Tests.Integration"
 
       - name: Test (Integration smoke)
+        if: matrix.suite != 'unit'
         run: dotnet test src/Cove.Tests/Cove.Tests.csproj -c Release --no-build --verbosity normal --output detailed --filter "FullyQualifiedName~Cove.Tests.Integration"
 
   windows-file-read-races:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
+    if: ${{ !(inputs.compare && !inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -175,7 +191,7 @@ jobs:
 
   api-tests:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
+    if: ${{ !(inputs.compare && !inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
     runs-on: ubuntu-26.04
     services:
       postgres:
@@ -272,7 +288,7 @@ jobs:
 
   performance:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
+    if: ${{ !(inputs.compare && !inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
     runs-on: ubuntu-26.04
     services:
       postgres:
@@ -309,7 +325,7 @@ jobs:
 
   frontend:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.frontend == 'true') }}
+    if: ${{ !(inputs.compare && !inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.frontend == 'true') }}
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -342,7 +358,7 @@ jobs:
 
   cli:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.cli == 'true') }}
+    if: ${{ !(inputs.compare && !inputs.api_coverage) && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.cli == 'true') }}
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
